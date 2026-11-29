@@ -3,6 +3,7 @@
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.java.process :as process]
+   [clojure.stacktrace :as stacktrace]
    [clojure.test :refer [deftest is]])
   (:import
    (java.io OutputStream PrintWriter)
@@ -266,22 +267,26 @@
                                  (.flush writer)
                                  (swap! runs-atom update-in [run-id :output] (fnil str "") text)))
                       task-writer (task-output-writer write!)]
-                  (try
-                    (binding [*run-output* write!
-                              *out* task-writer
-                              *register-cancellation* (fn [cancel!]
-                                                        (register-run-cancellation! run-id cancel!))]
-                      (task-function workspace-directory))
-                    (catch Throwable throwable
-                      (swap! runs-atom assoc-in [run-id :error] (.getMessage throwable)))
-                    (finally
-                      (.flush task-writer)
-                      (record-run-finish! run-id metadata-file
-                                          (contains? @run-cancelled-atom run-id)
-                                          nil)
-                      (swap! run-cancellations-atom dissoc run-id)
-                      (swap! run-cancelled-atom disj run-id)
-                      (swap! run-futures-atom dissoc run-id))))))]
+                  (let [failure (atom nil)]
+                    (try
+                      (binding [*run-output* write!
+                                *out* task-writer
+                                *register-cancellation* (fn [cancel!]
+                                                          (register-run-cancellation! run-id cancel!))]
+                        (task-function workspace-directory))
+                      (catch Throwable throwable
+                        (when-not (contains? @run-cancelled-atom run-id)
+                          (reset! failure throwable)
+                          (write! (with-out-str
+                                    (stacktrace/print-stack-trace throwable)))))
+                      (finally
+                        (.flush task-writer)
+                        (record-run-finish! run-id metadata-file
+                                            (contains? @run-cancelled-atom run-id)
+                                            @failure)
+                        (swap! run-cancellations-atom dissoc run-id)
+                        (swap! run-cancelled-atom disj run-id)
+                        (swap! run-futures-atom dissoc run-id)))))))]
         (swap! run-futures-atom assoc run-id run-future)
         (when (future-done? run-future)
           (swap! run-futures-atom dissoc run-id)))
@@ -308,6 +313,24 @@
 (deftest test-cancel-run-for-finished-run
   (is (thrown? clojure.lang.ExceptionInfo
                (cancel-run! :missing-task 999))))
+
+(deftest test-failing-run-is-marked-failed
+  (let [directory (str (java.nio.file.Files/createTempDirectory
+                        "runthis-failing"
+                        (make-array java.nio.file.attribute.FileAttribute 0)))]
+    (with-redefs [runs-directory directory]
+      (register-task! :failing-task (fn [_workspace-directory]
+                                      (throw (ex-info "boom" {}))))
+      (run-task! :failing-task)
+      (loop [attempt 0]
+        (when (and (< attempt 100)
+                   (= :running (:status (run-summary :failing-task 1))))
+          (Thread/sleep 20)
+          (recur (inc attempt))))
+      (is (= :failed
+             (:status (run-summary :failing-task 1))))
+      (is (re-find #"boom"
+                   (slurp (output-file :failing-task 1)))))))
 
 (defn start-run! [task-id]
   (when-not (task-exists? task-id)
