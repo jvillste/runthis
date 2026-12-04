@@ -137,7 +137,9 @@
 
     (reset! server-atom nil)))
 
-(defn start-server [& [{:keys [port] :or {port 3000}}]]
+(def default-port 9999)
+
+(defn start-server [& [{:keys [port] :or {port default-port}}]]
   (reset! server-atom
           (jetty/run-jetty handler
                            {:port port
@@ -146,4 +148,4 @@
 (defn -main [& [port]]
   (start-server {:port (if port
                          (Integer/parseInt port)
-                         3000)}))
+                         default-port)}))
