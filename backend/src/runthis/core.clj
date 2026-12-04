@@ -127,23 +127,12 @@
                  (wrap-api-method "/api/cancel-run" cancel-run-handler)
                  (wrap-api-method "/api/run-output" run-output-handler)))
 
-(defonce server-atom (atom nil))
-
-(defn stop-server []
-  (when @server-atom
-    (doto @server-atom
-      .stop
-      .join)
-
-    (reset! server-atom nil)))
-
 (def default-port 9999)
 
 (defn start-server [& [{:keys [port] :or {port default-port}}]]
-  (reset! server-atom
-          (jetty/run-jetty handler
-                           {:port port
-                            :join? false})))
+  (jetty/run-jetty handler
+                   {:port port
+                    :join? false}))
 
 (defn -main [& [port]]
   (start-server {:port (if port

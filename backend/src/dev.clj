@@ -2,12 +2,19 @@
   (:require [clojure.tools.namespace.repl :as repl]
             [runthis.core :as runthis]))
 
+(defonce server-atom (atom nil))
+
+(defn stop-server []
+  (when @server-atom
+    (doto @server-atom
+      .stop
+      .join)
+
+    (reset! server-atom nil)))
+
 (defn stop []
-  (runthis/stop-server))
+  (stop-server))
 
 (defn start []
-  (runthis/start-server))
-
-(defn restart []
-  (runthis/stop-server)
-  (repl/refresh :after 'runthis/start-server))
+  (reset! server-atom
+          (runthis/start-server)))
