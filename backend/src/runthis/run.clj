@@ -25,6 +25,9 @@
 (defn register-task! [task-id function]
   (swap! tasks-atom assoc task-id function))
 
+(defn register-tasks! [tasks]
+  (reset! tasks-atom tasks))
+
 (defn task-exists? [task-id]
   (contains? @tasks-atom task-id))
 
@@ -187,8 +190,10 @@
     (is (= "hello\n"
            @output))))
 
-(defn run-command! [workspace-directory & command]
-  (let [process-handle (apply process/start {:dir workspace-directory
+(def ^:dynamic *current-task-workspace-directory*)
+
+(defn run-command! [command]
+  (let [process-handle (apply process/start {:dir *current-task-workspace-directory*
                                              :out :pipe
                                              :err :stdout}
                               command)]
@@ -272,8 +277,9 @@
                       (binding [*run-output* write!
                                 *out* task-writer
                                 *register-cancellation* (fn [cancel!]
-                                                          (register-run-cancellation! run-id cancel!))]
-                        (task-function workspace-directory))
+                                                          (register-run-cancellation! run-id cancel!))
+                                *current-task-workspace-directory* workspace-directory]
+                        (task-function))
                       (catch Throwable throwable
                         (when-not (contains? @run-cancelled-atom run-id)
                           (reset! failure throwable)

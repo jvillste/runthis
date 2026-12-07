@@ -9,8 +9,7 @@
    [ring.middleware.file :as file]
    [ring.middleware.resource :as resource]
    [ring.util.response :as response]
-   [runthis.run :as run]
-   [test-task])
+   [runthis.run :as run])
   (:import
    (java.io ByteArrayOutputStream)))
 
@@ -127,14 +126,7 @@
                  (wrap-api-method "/api/cancel-run" cancel-run-handler)
                  (wrap-api-method "/api/run-output" run-output-handler)))
 
-(def default-port 9999)
-
-(defn start-server [& [{:keys [port] :or {port default-port}}]]
+(defn start-server [& [{:keys [port] :or {port 9999}}]]
   (jetty/run-jetty handler
                    {:port port
                     :join? false}))
-
-(defn -main [& [port]]
-  (start-server {:port (if port
-                         (Integer/parseInt port)
-                         default-port)}))
