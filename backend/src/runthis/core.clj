@@ -60,9 +60,10 @@
   (transit-response (run/list-runs)))
 
 (defn start-run-handler [request]
-  (let [task-id (run/normalize-task-id (:id (read-transit-body request)))]
+  (let [{:keys [id parameters]} (read-transit-body request)
+        task-id (run/normalize-task-id id)]
     (if (and task-id (run/task-exists? task-id))
-      (transit-response (run/start-run! task-id))
+      (transit-response (run/start-run! task-id parameters))
       (assoc (transit-response {:error "unknown task"})
              :status 400))))
 

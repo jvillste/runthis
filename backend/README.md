@@ -17,7 +17,7 @@ During development the backend serves the frontend from `../frontend/public`.
 
 ## Tasks
 
-Tasks are Clojure namespaces that register a function with
+Tasks are Clojure namespaces that register a task map with
 `runthis.run/register-task!`:
 
 ```clojure
@@ -25,17 +25,24 @@ Tasks are Clojure namespaces that register a function with
   (:require
    [runthis.run :as run]))
 
-(defn execute [workspace-directory]
-  (run/run-command! workspace-directory "make"))
+(defn execute [parameters]
+  (println "building" (:git-version-to-build parameters))
+  (run/run-command! ["make"]))
 
-(run/register-task! :my-task execute)
+(run/register-task! :my-task
+                    {:task-function execute
+                     :parameters [{:key :git-version-to-build
+                                   :default "master"}]})
 ```
 
-The task function receives the workspace directory. `run-command!` runs a
-command in that workspace and streams stdout and stderr into the run output.
+The task function receives a map of parameter values. A task must be a map
+with a `:task-function`, and every parameter must be a map with a keyword
+`:key`. The task page pre-fills each parameter with its `:default`. Each
+parameter may also have a `:label` and a `:description`. `run-command!` runs
+the command in the run workspace and streams stdout and stderr into the run
+output.
 
-The first task is `src/test_task.clj`. It clones
-`https://github.com/jvillste/runthis.git` into the workspace directory.
+See `test/runthis/test_app.clj` for a complete example.
 
 ## Run directories
 
@@ -58,7 +65,7 @@ previous server starts remain under `runs/` and are listed by the UI.
 
 ```
 POST /api/runs
-POST /api/start-run          {:id :runthis}
+POST /api/start-run          {:id :runthis :parameters {:branch "master"}}
 POST /api/run-output         {:id :runthis :number 1 :offset 0}
 ```
 

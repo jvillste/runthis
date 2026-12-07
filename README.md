@@ -30,28 +30,33 @@ Open http://localhost:3000 while the backend is running.
 
 ## Tasks
 
-Tasks register themselves in `runthis.run/tasks-atom`. The first task is
-`backend/src/test_task.clj`:
+Tasks register themselves in `runthis.run/tasks-atom` with a task map:
 
 ```clojure
-(ns test-task
+(ns my-task
   (:require
    [runthis.run :as run]))
 
-(defn execute [workspace-directory]
-  (run/run-command! workspace-directory
-                    "git"
-                    "clone"
-                    "https://github.com/jvillste/runthis.git"
-                    "."))
+(defn execute [parameters]
+  (println "building" (:git-version-to-build parameters))
+  (run/run-command! ["make"]))
 
-(run/register-task! :runthis execute)
+(run/register-task! :my-task
+                    {:task-function execute
+                     :parameters [{:key :git-version-to-build
+                                   :default "master"}]})
 ```
 
-The JVM cannot reliably change its own working directory, so the runner passes
-the workspace directory to the task function. `run-command!` runs the command
-in that workspace and streams its stdout and stderr into the run output.
-`println` calls in the task function are written to the run output as well.
+The task function receives a map of parameter values. A task must be a map
+with a `:task-function`, and every parameter must be a map with a keyword
+`:key`. The task page pre-fills each parameter with its `:default`. Each
+parameter may also have a `:label` and a `:description`. `run-command!` runs
+the command in the run workspace and streams stdout and stderr into the run
+output. `println` calls in the task function are written to the run output as
+well.
+
+The task page shows a text field for every declared parameter. The values
+used for a run are stored in the run metadata and shown in the run list.
 
 ## Run dashboard
 
@@ -62,8 +67,9 @@ deep URL:
 /task/<task id>
 ```
 
-The task page shows a `home/<task id>` breadcrumb, a **Run** button, all runs
-for that task, and the selected run's log. Pressing **Run** creates:
+The task page shows a `home/<task id>` breadcrumb, text fields for the task
+parameters, a **Run** button, all runs for that task, and the selected run's
+log. Pressing **Run** uses the current parameter values and creates:
 
 ```
 runs/<task id>/<run number>/
@@ -83,7 +89,7 @@ run on disk is listed, including runs from previous server starts.
 
 ```
 POST /api/runs
-POST /api/start-run          {:id :runthis}
+POST /api/start-run          {:id :runthis :parameters {:branch "master"}}
 POST /api/cancel-run         {:id :runthis :number 1}
 POST /api/run-output         {:id :runthis :number 1 :offset 0}
 ```

@@ -1,6 +1,7 @@
 (ns runthis.core
   (:require
    [ajax.core :as ajax]
+   [clojure.string :as string]
    [reagent.core :as reagent]
    [reagent.dom :as dom]
    [reitit.frontend :as frontend]
@@ -8,8 +9,10 @@
 
 (defonce state-atom
   (reagent/atom {:task-ids []
+                 :tasks []
                  :runs []
                  :selected-run nil
+                 :parameter-values {}
                  :output ""
                  :output-offset 0
                  :error nil}))
@@ -21,13 +24,13 @@
 
 (defn call-api [uri handler & [{:keys [body error-handler]}]]
   (ajax/POST uri
-             {:format :transit
-              :handler handler
-              :error-handler (or error-handler
-                                 (fn [_error]
-                                   (swap! state-atom assoc
-                                          :error "request failed")))
-              :params body}))
+    {:format :transit
+     :handler handler
+     :error-handler (or error-handler
+                        (fn [_error]
+                          (swap! state-atom assoc
+                                 :error "request failed")))
+     :params body}))
 
 (defn same-run? [first-run second-run]
   (and (some? first-run)
@@ -41,9 +44,10 @@
 
 (defn fetch-runs []
   (call-api "/api/runs"
-            (fn [{:keys [task-ids runs]}]
+            (fn [{:keys [task-ids tasks runs]}]
               (swap! state-atom assoc
                      :task-ids task-ids
+                     :tasks tasks
                      :runs runs))
             {:error-handler (fn [_error]
                               (swap! state-atom assoc
@@ -103,7 +107,7 @@
     (start-polling run))
   (fetch-output run))
 
-(defn start-run [task-id]
+(defn start-run [task-id parameters]
   (stop-polling)
   (swap! state-atom assoc :error nil)
   (call-api "/api/start-run"
@@ -115,7 +119,8 @@
               (fetch-runs)
               (start-polling run)
               (fetch-output run))
-            {:body {:id task-id}
+            {:body {:id task-id
+                    :parameters parameters}
              :error-handler (fn [_error]
                               (swap! state-atom assoc
                                      :error "could not start run"))}))
@@ -134,6 +139,55 @@
 (defn task-id-from-match [match]
   (when-some [task-id-string (get-in match [:parameters :path :task-id])]
     (keyword task-id-string)))
+
+(defn task-parameters [tasks task-id]
+  (or (:parameters (some (fn [task]
+                           (when (= task-id (:id task))
+                             task))
+                         tasks))
+      []))
+
+(defn parameter-value [task-id parameter]
+  (let [key (:key parameter)
+        values (get-in @state-atom [:parameter-values task-id])]
+    (if (contains? values key)
+      (get values key)
+      (or (:default parameter) ""))))
+
+(defn set-parameter-value [task-id key value]
+  (swap! state-atom assoc-in [:parameter-values task-id key] value))
+
+(defn task-parameter-values [task-id parameters]
+  (into {}
+        (map (fn [parameter]
+               [(:key parameter) (parameter-value task-id parameter)])
+             parameters)))
+
+(defn format-parameters [parameters]
+  (when (seq parameters)
+    (->> parameters
+         (sort-by (comp name key))
+         (map (fn [[key value]]
+                (str (name key) "=" value)))
+         (string/join ", "))))
+
+(defn parameter-input [task-id parameter value]
+  [:label {:style {:display "flex"
+                   :flex-direction "column"
+                   :gap "4px"
+                   :font-size "14px"}}
+   [:span (or (:label parameter)
+              (name (:key parameter)))]
+   [:input {:type "text"
+            :value value
+            :placeholder (or (:default parameter) "")
+            :onChange (fn [event]
+                        (set-parameter-value task-id
+                                             (:key parameter)
+                                             (-> event .-target .-value)))
+            :style {:padding "6px"
+                    :border "1px solid lightgray"
+                    :border-radius "6px"}}]])
 
 (defn initialize-home-page [_match]
   (stop-polling))
@@ -159,16 +213,16 @@
          :onClick on-click}
    label])
 
-(defn toggle-run-button [task-id task-runs]
+(defn toggle-run-button [task-id task-runs parameters]
   (if-some [running-run (last (filter (fn [run]
-                                       (= :running (:status run)))
-                                     task-runs))]
+                                        (= :running (:status run)))
+                                      task-runs))]
     [button "Cancel"
      (fn []
        (cancel-run running-run))]
     [button "Run"
      (fn []
-       (start-run task-id))]))
+       (start-run task-id parameters))]))
 
 (defn status-label [status]
   (case status
@@ -261,10 +315,19 @@
          :onClick (fn []
                     (select-run run))}
    [:div {:style {:display "flex"
-                  :gap "10px"}}
-    [:div (str "#" (:number run))]
-    [:div (or (format-start-time run) "—")]]
-   [:div {:style {:color "gray"}}
+                  :flex-direction "column"
+                  :gap "4px"
+                  :flex "1"}}
+    [:div {:style {:display "flex"
+                   :gap "10px"}}
+     [:div (str "#" (:number run))]
+     [:div (or (format-start-time run) "—")]]
+    (when-some [parameters-text (format-parameters (:parameters run))]
+      [:div {:style {:color "gray"
+                     :font-size "12px"}}
+       parameters-text])]
+   [:div {:style {:color "gray"
+                  :text-align "right"}}
     (str (or (format-duration (run-duration-milliseconds run))
              "—")
          " · "
@@ -297,7 +360,7 @@
 
 (defn task-page [match]
   (let [task-id (task-id-from-match match)
-        {:keys [task-ids runs selected-run output]} @state-atom
+        {:keys [task-ids tasks runs selected-run output]} @state-atom
         task-exists? (some (fn [id]
                              (= task-id id))
                            task-ids)
@@ -305,6 +368,8 @@
                        (filter (fn [run]
                                  (= task-id (:id run))))
                        (sort-by :number >))
+        parameters (task-parameters tasks task-id)
+        parameter-values (task-parameter-values task-id parameters)
         selected-run (when (and (some? selected-run)
                                 (= task-id (:id selected-run)))
                        selected-run)
@@ -331,7 +396,22 @@
                        :justify-content "space-between"
                        :align-items "center"}}
          [:h1 (name task-id)]
-         [toggle-run-button task-id task-runs]]
+         [toggle-run-button task-id task-runs parameter-values]]
+
+        (when (seq parameters)
+          [:div {:style {:display "flex"
+                         :flex-direction "column"
+                         :gap "10px"
+                         :padding "12px"
+                         :border "1px solid lightgray"
+                         :border-radius "8px"}}
+           [:h2 {:style {:margin "0"
+                         :font-size "16px"}}
+            "Parameters"]
+           (for [parameter parameters]
+             ^{:key (name (:key parameter))}
+             [parameter-input task-id parameter
+              (get parameter-values (:key parameter))])])
 
         [:div {:style {:display "flex"
                        :gap "30px"

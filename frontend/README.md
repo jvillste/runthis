@@ -13,8 +13,9 @@ The build writes `public/js/app.js`. The backend serves `public` at
 http://localhost:3000, so start the backend too.
 
 The front page lists registered tasks. Clicking a task opens
-`/task/<task id>`, which shows the task's runs and live run output. Logs from
-all previous runs are listed and can be opened.
+`/task/<task id>`, which shows the task's parameter fields, runs and live run
+output. Logs from all previous runs are listed and can be opened. Each run
+row shows the parameter values that were used for that run.
 
 ### Building for production
 

@@ -22,11 +22,14 @@
 (def ^:dynamic *run-output* nil)
 (def ^:dynamic *register-cancellation* nil)
 
-(defn register-task! [task-id function]
-  (swap! tasks-atom assoc task-id function))
+(defn register-task! [task-id task]
+  (swap! tasks-atom assoc task-id task))
 
 (defn register-tasks! [tasks]
   (reset! tasks-atom tasks))
+
+(defn task-parameters [task-id]
+  (:parameters (get @tasks-atom task-id)))
 
 (defn task-exists? [task-id]
   (contains? @tasks-atom task-id))
@@ -134,6 +137,7 @@
      :workspace-directory (str (workspace-directory task-id number))
      :output-file (str (output-file task-id number))
      :metadata-file (str (metadata-file task-id number))
+     :parameters (or (:parameters run) (:parameters metadata))
      :started-at (or (:started-at run) (:started-at metadata))
      :finished-at (or (:finished-at run) (:finished-at metadata))}))
 
@@ -149,10 +153,17 @@
                     [(task-id-string task-id) number]))
          vec)))
 
+(defn task-summary [task-id]
+  {:id task-id
+   :parameters (task-parameters task-id)})
+
 (defn list-runs []
   {:task-ids (->> (keys @tasks-atom)
                   (sort-by task-id-string)
                   vec)
+   :tasks (->> (keys @tasks-atom)
+               (sort-by task-id-string)
+               (mapv task-summary))
    :runs (mapv (fn [[task-id number]]
                  (run-summary task-id number))
                (run-identifiers))})
@@ -240,8 +251,9 @@
   (swap! runs-atom assoc-in [run-id :finished-at] (str (Instant/now)))
   (write-metadata! metadata-file (get @runs-atom run-id)))
 
-(defn run-task! [task-id]
-  (let [task-function (get @tasks-atom task-id)]
+(defn run-task! [task-id parameters]
+  (let [task (get @tasks-atom task-id)
+        task-function (:task-function task)]
     (when-not task-function
       (throw (ex-info "unknown task" {:id task-id})))
     (let [[number run-directory workspace-directory output-file metadata-file]
@@ -260,6 +272,7 @@
                :workspace-directory (str workspace-directory)
                :output-file (str output-file)
                :metadata-file (str metadata-file)
+               :parameters parameters
                :started-at (str (Instant/now))
                :output ""}]
       (swap! runs-atom assoc run-id run)
@@ -279,7 +292,7 @@
                                 *register-cancellation* (fn [cancel!]
                                                           (register-run-cancellation! run-id cancel!))
                                 *current-task-workspace-directory* workspace-directory]
-                        (task-function))
+                        (task-function parameters))
                       (catch Throwable throwable
                         (when-not (contains? @run-cancelled-atom run-id)
                           (reset! failure throwable)
@@ -325,9 +338,10 @@
                         "runthis-failing"
                         (make-array java.nio.file.attribute.FileAttribute 0)))]
     (with-redefs [runs-directory directory]
-      (register-task! :failing-task (fn [_workspace-directory]
-                                      (throw (ex-info "boom" {}))))
-      (run-task! :failing-task)
+      (register-task! :failing-task
+                      {:task-function (fn [_parameters]
+                                        (throw (ex-info "boom" {})))})
+      (run-task! :failing-task {})
       (loop [attempt 0]
         (when (and (< attempt 100)
                    (= :running (:status (run-summary :failing-task 1))))
@@ -338,10 +352,31 @@
       (is (re-find #"boom"
                    (slurp (output-file :failing-task 1)))))))
 
-(defn start-run! [task-id]
+(defn start-run! [task-id parameters]
   (when-not (task-exists? task-id)
     (throw (ex-info "unknown task" {:id task-id})))
-  (run-task! task-id))
+  (run-task! task-id parameters))
+
+(deftest test-run-task-passes-parameters
+  (let [directory (str (java.nio.file.Files/createTempDirectory
+                        "runthis-parameters"
+                        (make-array java.nio.file.attribute.FileAttribute 0)))]
+    (with-redefs [runs-directory directory]
+      (register-tasks! {:parameterized-task
+                        {:task-function (fn [parameters]
+                                          (println (:branch parameters)))
+                         :parameters [{:key :branch
+                                       :default "master"}]}})
+      (run-task! :parameterized-task {:branch "feature"})
+      (loop [attempt 0]
+        (when (and (< attempt 100)
+                   (= :running (:status (run-summary :parameterized-task 1))))
+          (Thread/sleep 20)
+          (recur (inc attempt))))
+      (is (= {:branch "feature"}
+             (:parameters (run-summary :parameterized-task 1))))
+      (is (re-find #"feature"
+                   (slurp (output-file :parameterized-task 1)))))))
 
 (defn normalize-offset [offset]
   (cond
