@@ -17,6 +17,9 @@ The front page lists registered tasks. Clicking a task opens
 output. Logs from all previous runs are listed and can be opened. Each run
 row shows the parameter values that were used for that run.
 
+While the server is shutting down, a banner is shown and the Run button is
+disabled.
+
 ### Building for production
 
 ```

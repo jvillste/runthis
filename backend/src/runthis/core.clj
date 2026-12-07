@@ -1,5 +1,4 @@
 (ns runthis.core
-  (:gen-class)
   (:require
    [clojure.java.io :as io]
    [clojure.string :as string]
@@ -14,6 +13,9 @@
    (java.io ByteArrayOutputStream)))
 
 (def frontend-public-path "../frontend/public")
+
+(defonce server-atom (atom nil))
+(defonce shutdown-hook-atom (atom nil))
 
 (defn get-hello [name]
   (str "hello " name "!"))
@@ -62,8 +64,19 @@
 (defn start-run-handler [request]
   (let [{:keys [id parameters]} (read-transit-body request)
         task-id (run/normalize-task-id id)]
-    (if (and task-id (run/task-exists? task-id))
-      (transit-response (run/start-run! task-id parameters))
+    (cond
+      (run/shutting-down?)
+      (assoc (transit-response {:error "server is shutting down"})
+             :status 503)
+
+      (and task-id (run/task-exists? task-id))
+      (try
+        (transit-response (run/start-run! task-id parameters))
+        (catch clojure.lang.ExceptionInfo exception-info
+          (assoc (transit-response {:error (.getMessage exception-info)})
+                 :status 503)))
+
+      :else
       (assoc (transit-response {:error "unknown task"})
              :status 400))))
 
@@ -127,7 +140,25 @@
                  (wrap-api-method "/api/cancel-run" cancel-run-handler)
                  (wrap-api-method "/api/run-output" run-output-handler)))
 
+(defn shutdown! []
+  (run/begin-shutdown!)
+  (run/wait-for-running-runs)
+  (when-some [server @server-atom]
+    (.stop ^org.eclipse.jetty.server.Server server)
+    (reset! server-atom nil)))
+
+(defn install-shutdown-hook! []
+  (when-not @shutdown-hook-atom
+    (let [shutdown-hook (Thread. ^Runnable (fn []
+                                             (shutdown!))
+                                 "runthis-shutdown")]
+      (.addShutdownHook (Runtime/getRuntime) shutdown-hook)
+      (reset! shutdown-hook-atom shutdown-hook))))
+
 (defn start-server [& [{:keys [port] :or {port 9999}}]]
-  (jetty/run-jetty handler
-                   {:port port
-                    :join? false}))
+  (let [server (jetty/run-jetty handler
+                                {:port port
+                                 :join? false})]
+    (reset! server-atom server)
+    (install-shutdown-hook!)
+    server))

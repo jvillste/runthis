@@ -15,6 +15,7 @@
                  :parameter-values {}
                  :output ""
                  :output-offset 0
+                 :shutting-down? false
                  :error nil}))
 
 (defonce match-atom (reagent/atom nil))
@@ -44,11 +45,12 @@
 
 (defn fetch-runs []
   (call-api "/api/runs"
-            (fn [{:keys [task-ids tasks runs]}]
+            (fn [{:keys [task-ids tasks runs shutting-down?]}]
               (swap! state-atom assoc
                      :task-ids task-ids
                      :tasks tasks
-                     :runs runs))
+                     :runs runs
+                     :shutting-down? shutting-down?))
             {:error-handler (fn [_error]
                               (swap! state-atom assoc
                                      :error "could not load runs"))}))
@@ -123,7 +125,8 @@
                     :parameters parameters}
              :error-handler (fn [_error]
                               (swap! state-atom assoc
-                                     :error "could not start run"))}))
+                                     :error "could not start run")
+                              (fetch-runs))}))
 
 (defn cancel-run [run]
   (swap! state-atom assoc :error nil)
@@ -204,16 +207,17 @@
              :output ""
              :output-offset 0))))
 
-(defn button [label on-click]
-  [:div {:style {:background "lightgray"
+(defn button [label on-click & [{:keys [disabled?]}]]
+  [:div {:style {:background (if disabled? "#e0e0e0" "lightgray")
+                 :color (if disabled? "gray" "inherit")
                  :padding "10px"
-                 :cursor "pointer"
+                 :cursor (if disabled? "default" "pointer")
                  :border-radius "10px"
                  :width "fit-content"}
-         :onClick on-click}
+         :onClick (when-not disabled? on-click)}
    label])
 
-(defn toggle-run-button [task-id task-runs parameters]
+(defn toggle-run-button [task-id task-runs parameters shutting-down?]
   (if-some [running-run (last (filter (fn [run]
                                         (= :running (:status run)))
                                       task-runs))]
@@ -222,7 +226,8 @@
        (cancel-run running-run))]
     [button "Run"
      (fn []
-       (start-run task-id parameters))]))
+       (start-run task-id parameters))
+     {:disabled? shutting-down?}]))
 
 (defn status-label [status]
   (case status
@@ -360,7 +365,7 @@
 
 (defn task-page [match]
   (let [task-id (task-id-from-match match)
-        {:keys [task-ids tasks runs selected-run output]} @state-atom
+        {:keys [task-ids tasks runs selected-run output shutting-down?]} @state-atom
         task-exists? (some (fn [id]
                              (= task-id id))
                            task-ids)
@@ -396,7 +401,7 @@
                        :justify-content "space-between"
                        :align-items "center"}}
          [:h1 (name task-id)]
-         [toggle-run-button task-id task-runs parameter-values]]
+         [toggle-run-button task-id task-runs parameter-values shutting-down?]]
 
         (when (seq parameters)
           [:div {:style {:display "flex"
@@ -445,7 +450,7 @@
                       :initialize initialize-task-page}]])
 
 (defn root-view []
-  (let [{:keys [error]} @state-atom
+  (let [{:keys [error shutting-down?]} @state-atom
         match @match-atom]
     [:div {:style {:display "flex"
                    :flex-direction "column"
@@ -453,6 +458,17 @@
                    :gap "20px"
                    :margin "30px"
                    :font-family "arial"}}
+     (when shutting-down?
+       [:div {:style {:background "#fff3cd"
+                      :color "#664d03"
+                      :border "1px solid #ffe69c"
+                      :border-radius "8px"
+                      :padding "12px"
+                      :width "100%"
+                      :max-width "1100px"
+                      :box-sizing "border-box"
+                      :text-align "center"}}
+        "Server is shutting down. Waiting for running tasks to finish. New runs are not accepted."])
      (when error
        [:div {:style {:color "red"}}
         error])

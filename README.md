@@ -96,6 +96,13 @@ POST /api/run-output         {:id :runthis :number 1 :offset 0}
 
 `/api/run-output` returns the next chunk of output and the current status.
 `/api/cancel-run` stops a running run and marks it `:cancelled`.
+`/api/start-run` returns 503 while the server is shutting down.
+
+## Shutdown
+
+On SIGINT or SIGTERM the server enters a grace period. It stops accepting new
+runs, keeps serving the UI and API so the shutdown state is visible, waits for
+all running tasks to finish, and then stops.
 
 ## Building a single jar
 

@@ -18,6 +18,39 @@
 (defonce run-futures-atom (atom {}))
 (defonce run-cancelled-atom (atom #{}))
 (defonce run-lock (Object.))
+(defonce shutting-down-atom (atom false))
+(defonce shutdown-lock (Object.))
+
+(defn shutting-down? []
+  @shutting-down-atom)
+
+(defn begin-shutdown! []
+  (locking shutdown-lock
+    (reset! shutting-down-atom true)))
+
+(defn running-run-ids [runs]
+  (->> runs
+       (keep (fn [[run-id run]]
+               (when (= :running (:status run))
+                 run-id)))
+       vec))
+
+(deftest test-running-run-ids
+  (is (= [[:runthis 1]]
+         (running-run-ids {[:runthis 1] {:status :running}
+                           [:runthis 2] {:status :succeeded}}))))
+
+(deftest test-begin-shutdown
+  (with-redefs [shutting-down-atom (atom false)]
+    (is (false? (shutting-down?)))
+    (begin-shutdown!)
+    (is (true? (shutting-down?)))))
+
+(defn wait-for-running-runs []
+  (loop []
+    (when (seq (running-run-ids @runs-atom))
+      (Thread/sleep 100)
+      (recur))))
 
 (def ^:dynamic *run-output* nil)
 (def ^:dynamic *register-cancellation* nil)
@@ -164,6 +197,7 @@
    :tasks (->> (keys @tasks-atom)
                (sort-by task-id-string)
                (mapv task-summary))
+   :shutting-down? (shutting-down?)
    :runs (mapv (fn [[task-id number]]
                  (run-summary task-id number))
                (run-identifiers))})
@@ -252,64 +286,73 @@
   (write-metadata! metadata-file (get @runs-atom run-id)))
 
 (defn run-task! [task-id parameters]
-  (let [task (get @tasks-atom task-id)
-        task-function (:task-function task)]
-    (when-not task-function
-      (throw (ex-info "unknown task" {:id task-id})))
-    (let [[number run-directory workspace-directory output-file metadata-file]
-          (locking run-lock
-            (let [number (next-run-number-for-task task-id)
-                  run-directory (create-run-directory! task-id number)
-                  workspace-directory (create-workspace-directory! run-directory)
-                  output-file (output-file task-id number)
-                  metadata-file (metadata-file task-id number)]
-              [number run-directory workspace-directory output-file metadata-file]))
-          run-id [task-id number]
-          run {:id task-id
-               :number number
-               :status :running
-               :run-directory (str run-directory)
-               :workspace-directory (str workspace-directory)
-               :output-file (str output-file)
-               :metadata-file (str metadata-file)
-               :parameters parameters
-               :started-at (str (Instant/now))
-               :output ""}]
-      (swap! runs-atom assoc run-id run)
-      (let [run-future
-            (future
-              (with-open [writer (io/writer output-file)]
-                (let [write! (fn [text]
-                               (when (= :running (:status (get @runs-atom run-id)))
-                                 (.write writer text)
-                                 (.flush writer)
-                                 (swap! runs-atom update-in [run-id :output] (fnil str "") text)))
-                      task-writer (task-output-writer write!)]
-                  (let [failure (atom nil)]
-                    (try
-                      (binding [*run-output* write!
-                                *out* task-writer
-                                *register-cancellation* (fn [cancel!]
-                                                          (register-run-cancellation! run-id cancel!))
-                                *current-task-workspace-directory* workspace-directory]
-                        (task-function parameters))
-                      (catch Throwable throwable
-                        (when-not (contains? @run-cancelled-atom run-id)
-                          (reset! failure throwable)
-                          (write! (with-out-str
-                                    (stacktrace/print-stack-trace throwable)))))
-                      (finally
-                        (.flush task-writer)
-                        (record-run-finish! run-id metadata-file
-                                            (contains? @run-cancelled-atom run-id)
-                                            @failure)
-                        (swap! run-cancellations-atom dissoc run-id)
-                        (swap! run-cancelled-atom disj run-id)
-                        (swap! run-futures-atom dissoc run-id)))))))]
-        (swap! run-futures-atom assoc run-id run-future)
-        (when (future-done? run-future)
-          (swap! run-futures-atom dissoc run-id)))
-      (run-summary task-id number))))
+  (locking shutdown-lock
+    (when (shutting-down?)
+      (throw (ex-info "server is shutting down" {:id task-id})))
+    (let [task (get @tasks-atom task-id)
+          task-function (:task-function task)]
+      (when-not task-function
+        (throw (ex-info "unknown task" {:id task-id})))
+      (let [[number run-directory workspace-directory output-file metadata-file]
+            (locking run-lock
+              (let [number (next-run-number-for-task task-id)
+                    run-directory (create-run-directory! task-id number)
+                    workspace-directory (create-workspace-directory! run-directory)
+                    output-file (output-file task-id number)
+                    metadata-file (metadata-file task-id number)]
+                [number run-directory workspace-directory output-file metadata-file]))
+            run-id [task-id number]
+            run {:id task-id
+                 :number number
+                 :status :running
+                 :run-directory (str run-directory)
+                 :workspace-directory (str workspace-directory)
+                 :output-file (str output-file)
+                 :metadata-file (str metadata-file)
+                 :parameters parameters
+                 :started-at (str (Instant/now))
+                 :output ""}]
+        (swap! runs-atom assoc run-id run)
+        (let [run-future
+              (future
+                (with-open [writer (io/writer output-file)]
+                  (let [write! (fn [text]
+                                 (when (= :running (:status (get @runs-atom run-id)))
+                                   (.write writer text)
+                                   (.flush writer)
+                                   (swap! runs-atom update-in [run-id :output] (fnil str "") text)))
+                        task-writer (task-output-writer write!)]
+                    (let [failure (atom nil)]
+                      (try
+                        (binding [*run-output* write!
+                                  *out* task-writer
+                                  *register-cancellation* (fn [cancel!]
+                                                            (register-run-cancellation! run-id cancel!))
+                                  *current-task-workspace-directory* workspace-directory]
+                          (task-function parameters))
+                        (catch Throwable throwable
+                          (when-not (contains? @run-cancelled-atom run-id)
+                            (reset! failure throwable)
+                            (write! (with-out-str
+                                      (stacktrace/print-stack-trace throwable)))))
+                        (finally
+                          (.flush task-writer)
+                          (record-run-finish! run-id metadata-file
+                                              (contains? @run-cancelled-atom run-id)
+                                              @failure)
+                          (swap! run-cancellations-atom dissoc run-id)
+                          (swap! run-cancelled-atom disj run-id)
+                          (swap! run-futures-atom dissoc run-id)))))))]
+          (swap! run-futures-atom assoc run-id run-future)
+          (when (future-done? run-future)
+            (swap! run-futures-atom dissoc run-id)))
+        (run-summary task-id number)))))
+
+(deftest test-run-task-rejected-while-shutting-down
+  (with-redefs [shutting-down-atom (atom true)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                          #"shutting down"
+                          (run-task! :any-task {})))))
 
 (defn running-run? [task-id number]
   (= :running (:status (run-summary task-id number))))
