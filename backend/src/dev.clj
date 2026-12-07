@@ -1,6 +1,5 @@
 (ns dev
-  (:require [clojure.tools.namespace.repl :as repl]
-            [runthis.core :as runthis]))
+  (:require [runthis.test-app :as test-app]))
 
 (defonce server-atom (atom nil))
 
@@ -17,4 +16,4 @@
 
 (defn start []
   (reset! server-atom
-          (runthis/start-server)))
+          (test-app/start-server)))
