@@ -4,10 +4,8 @@
    [runthis.run :as run])
   (:gen-class))
 
-
 (defn build [parameters]
-  (run/run-command! ["bash" "-c" "echo ready > status"])
-  (Thread/sleep 10000)
+  (run/run-command! ["git" "clone" "https://github.com/jvillste/runthis.git" (:git-version-to-build parameters)])
   (println (:git-version-to-build parameters) "ready."))
 
 (def default-port 8889)
