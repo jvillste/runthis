@@ -5,7 +5,9 @@
   (:gen-class))
 
 (defn build [parameters]
-  (run/run-command! ["git" "clone" "https://github.com/jvillste/runthis.git" (:git-version-to-build parameters)])
+  (run/run-command! ["git" "clone" "https://github.com/jvillste/runthis.git" "."])
+  (run/run-command! ["git" "checkout" (:git-version-to-build parameters)])
+  (run/run-command! ["./build.sh"])
   (println (:git-version-to-build parameters) "ready."))
 
 (def default-port 8889)
